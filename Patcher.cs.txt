@@ -1,0 +1,45 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using Mono.Cecil;
+using Mono.Cecil.Cil;
+
+class Patcher
+{
+    static IEnumerable<TypeDefinition> Flat(TypeDefinition t)
+    {
+        yield return t;
+        foreach (var n in t.NestedTypes) foreach (var x in Flat(n)) yield return x;
+    }
+
+    static int Main(string[] args)
+    {
+        string dir = args[0];
+        var res = new DefaultAssemblyResolver();
+        res.AddSearchDirectory(dir);
+        var rp = new ReaderParameters { AssemblyResolver = res };
+        var asm = AssemblyDefinition.ReadAssembly(Path.Combine(dir, "Assembly-CSharp.dll"), rp);
+        var mod = ModuleDefinition.ReadModule(Path.Combine(dir, "StyleMod.dll"), rp);
+        var bootDef = mod.GetType("StyleMod.ModCore").Methods.First(m => m.Name == "Boot");
+        var boot = asm.MainModule.ImportReference(bootDef);
+        int n = 0;
+        foreach (var t in asm.MainModule.Types.SelectMany(Flat))
+        {
+            if (t.HasGenericParameters) continue;
+            foreach (var m in t.Methods)
+            {
+                if (m.Name == "Awake" && !m.IsStatic && m.HasBody && m.Parameters.Count == 0 && m.Body.Instructions.Count > 0)
+                {
+                    var il = m.Body.GetILProcessor();
+                    il.InsertBefore(m.Body.Instructions[0], il.Create(OpCodes.Call, boot));
+                    n++;
+                }
+            }
+        }
+        Console.WriteLine("Awake dipatch: " + n);
+        if (n == 0) return 1;
+        asm.Write(Path.Combine(dir, "Assembly-CSharp.patched.dll"));
+        return 0;
+    }
+}
