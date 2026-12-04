@@ -1,0 +1,64 @@
+name: Build StyleMod APK v2
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag Release yang berisi APK asli"
+        default: "Okk"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Ambil APK asli
+        run: |
+          mkdir -p w/Managed
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p "*.apk" -O w/orig.apk
+          unzip -j w/orig.apk "assets/bin/Data/Managed/*" -d w/Managed
+          ls -la w/Managed
+
+      - name: Pasang mono-mcs
+        run: sudo apt-get update && sudo apt-get install -y mono-mcs zip unzip
+
+      - name: Kompilasi StyleMod.dll
+        run: |
+          test -f ModCore.cs
+          cd w
+          mcs -noconfig -nostdlib -target:library -out:Managed/StyleMod.dll -lib:Managed \
+            -r:mscorlib.dll -r:System.dll -r:System.Core.dll -r:UnityEngine.dll "$GITHUB_WORKSPACE/ModCore.cs"
+
+      - name: Patch Assembly-CSharp.dll
+        run: |
+          test -f Patcher.cs.txt
+          cd w
+          dotnet new console -n patcher -o patcher --force
+          cp "$GITHUB_WORKSPACE/Patcher.cs.txt" patcher/Program.cs
+          dotnet add patcher package Mono.Cecil --version 0.11.5
+          dotnet run --project patcher -- "$PWD/Managed"
+
+      - name: Kemas ulang dan tanda tangani
+        run: |
+          cd w
+          mkdir -p pk/assets/bin/Data/Managed
+          cp Managed/StyleMod.dll pk/assets/bin/Data/Managed/
+          cp Managed/Assembly-CSharp.patched.dll pk/assets/bin/Data/Managed/Assembly-CSharp.dll
+          cp orig.apk mod.apk
+          (cd pk && zip -9 ../mod.apk assets/bin/Data/Managed/Assembly-CSharp.dll assets/bin/Data/Managed/StyleMod.dll)
+          zip -d mod.apk "META-INF/*" || true
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$BT/zipalign" -f 4 mod.apk aligned.apk
+          keytool -genkeypair -keystore k.jks -storepass stylemod -keypass stylemod -alias k \
+            -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=StyleMod"
+          "$BT/apksigner" sign --ks k.jks --ks-pass pass:stylemod --key-pass pass:stylemod \
+            --out StyleMeGirl-Mod.apk aligned.apk
+          ls -la StyleMeGirl-Mod.apk
+          gh release upload "$TAG" StyleMeGirl-Mod.apk -R "$GITHUB_REPOSITORY" --clobber
