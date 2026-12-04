@@ -39,103 +39,164 @@ namespace StyleMod
         List<ModItem> items = new List<ModItem>();
         List<string> cats = new List<string>();
         SkinnedMeshRenderer[] targets = new SkinnedMeshRenderer[0];
-        int catIdx = 0, tgtIdx = 0; bool open = false; Vector2 scrollT, scrollI; string status = "";
+        SkinnedMeshRenderer sel;
+        int catIdx = 0; bool open = false;
+        Vector2 scrollT, scrollC, scrollI; string status = "";
+        float nextRefresh = 0f;
+        Texture2D bg;
         Dictionary<string, Texture2D> texCache = new Dictionary<string, Texture2D>();
         List<GameObject> spawned = new List<GameObject>();
+        List<SkinnedMeshRenderer> hidden = new List<SkinnedMeshRenderer>();
 
-        void Start() { StartCoroutine(Scan()); }
-
-        IEnumerator Scan()
+        void Start()
         {
-            items.Clear(); cats.Clear();
+            bg = new Texture2D(1, 1); bg.SetPixel(0, 0, new Color(0.07f, 0.07f, 0.10f, 1f)); bg.Apply();
+            StartCoroutine(Scan());
+        }
+
+        void Update()
+        {
+            if (open && Time.realtimeSinceStartup > nextRefresh) { nextRefresh = Time.realtimeSinceStartup + 1f; RefreshTargets(); }
+        }
+
+        List<ModItem> ListItems()
+        {
+            List<ModItem> list = new List<ModItem>();
+            cats.Clear();
             string[] kinds = { "textures", "models" };
             for (int k = 0; k < 2; k++)
             {
                 string kd = ModCore.Root + kinds[k];
-                if (!Directory.Exists(kd)) continue;
-                foreach (string cd in Directory.GetDirectories(kd))
+                try
                 {
-                    string cat = Path.GetFileName(cd);
-                    if (!cats.Contains(cat)) cats.Add(cat);
-                    foreach (string f in Directory.GetFiles(cd))
+                    if (!Directory.Exists(kd)) continue;
+                    foreach (string cd in Directory.GetDirectories(kd))
                     {
-                        string ext = Path.GetExtension(f).ToLower();
-                        string nm = Path.GetFileNameWithoutExtension(f);
-                        if (nm.EndsWith("_thumb")) continue;
-                        bool model = ext == ".glb";
-                        if (!(model || ext == ".png" || ext == ".jpg" || ext == ".jpeg")) continue;
-                        if (model != (k == 1)) continue;
-                        ModItem it = new ModItem(); it.path = f; it.name = nm; it.category = cat; it.isModel = model;
-                        string tp = Path.Combine(cd, nm + (model ? ".png" : "_thumb.png"));
-                        WWW w = new WWW("file://" + (File.Exists(tp) ? tp : (model ? null : f)));
-                        if (File.Exists(tp) || !model) { yield return w; if (string.IsNullOrEmpty(w.error)) it.thumb = w.texture; }
-                        items.Add(it);
+                        string cat = Path.GetFileName(cd);
+                        if (!cats.Contains(cat)) cats.Add(cat);
+                        foreach (string f in Directory.GetFiles(cd))
+                        {
+                            string ext = Path.GetExtension(f).ToLower();
+                            string nm = Path.GetFileNameWithoutExtension(f);
+                            if (nm.EndsWith("_thumb")) continue;
+                            bool model = ext == ".glb";
+                            if (!(model || ext == ".png" || ext == ".jpg" || ext == ".jpeg")) continue;
+                            if (model != (k == 1)) continue;
+                            ModItem it = new ModItem(); it.path = f; it.name = nm; it.category = cat; it.isModel = model;
+                            list.Add(it);
+                        }
                     }
                 }
+                catch (Exception e) { status = "Folder tidak bisa dibaca: " + e.Message; }
             }
-            status = items.Count + " item dimuat dari " + ModCore.Root;
+            return list;
         }
 
-        void RefreshTargets() { targets = (SkinnedMeshRenderer[])FindObjectsOfType(typeof(SkinnedMeshRenderer)); if (tgtIdx >= targets.Length) tgtIdx = 0; }
+        IEnumerator Scan()
+        {
+            List<ModItem> list = ListItems();
+            foreach (ModItem it in list)
+            {
+                string dir = Path.GetDirectoryName(it.path);
+                string tp = Path.Combine(dir, it.name + (it.isModel ? ".png" : "_thumb.png"));
+                string src = File.Exists(tp) ? tp : (it.isModel ? null : it.path);
+                if (src != null)
+                {
+                    WWW w = new WWW("file://" + src);
+                    yield return w;
+                    if (string.IsNullOrEmpty(w.error)) it.thumb = w.texture;
+                }
+            }
+            items = list;
+            if (catIdx >= cats.Count) catIdx = 0;
+            if (status == "" || status.StartsWith("Folder tidak")) { if (!status.StartsWith("Folder tidak")) status = "Siap"; }
+        }
+
+        void RefreshTargets()
+        {
+            targets = (SkinnedMeshRenderer[])FindObjectsOfType(typeof(SkinnedMeshRenderer));
+            if (sel == null && targets.Length > 0) sel = targets[0];
+        }
 
         void OnGUI()
         {
-            float s = Screen.height / 480f; GUI.matrix = Matrix4x4.Scale(new Vector3(s, s, 1));
+            if (bg == null) return;
+            float s = Mathf.Min(Screen.width, Screen.height) / 400f;
+            GUI.matrix = Matrix4x4.Scale(new Vector3(s, s, 1f));
             float W = Screen.width / s, H = Screen.height / s;
-            if (GUI.Button(new Rect(4, 4, 44, 26), "MOD")) { open = !open; if (open) { RefreshTargets(); StartCoroutine(Scan()); } }
+            if (GUI.Button(new Rect(4, 4, 56, 34), "MOD")) { open = !open; if (open) { RefreshTargets(); StartCoroutine(Scan()); } }
             if (!open) return;
-            GUI.Box(new Rect(4, 34, W - 8, H - 40), "StyleMod  -  " + status);
-            // kolom kiri: bagian karakter (renderer)
-            scrollT = GUI.BeginScrollView(new Rect(8, 56, 150, H - 64), scrollT, new Rect(0, 0, 130, targets.Length * 28));
+
+            Rect p = new Rect(4, 42, W - 8, H - 48);
+            GUI.DrawTexture(p, bg);
+            float x = p.x + 6, w = p.width - 12, y = p.y + 4;
+            GUI.Label(new Rect(x, y, w, 40), status + "  [" + targets.Length + " bagian, " + items.Count + " item]"); y += 40;
+
+            GUI.Label(new Rect(x, y, w, 20), "1) Pilih bagian karakter:"); y += 22;
+            float lh = 130;
+            scrollT = GUI.BeginScrollView(new Rect(x, y, w, lh), scrollT, new Rect(0, 0, w - 20, targets.Length * 34));
             for (int i = 0; i < targets.Length; i++)
             {
                 if (targets[i] == null) continue;
-                GUI.color = i == tgtIdx ? Color.yellow : Color.white;
-                if (GUI.Button(new Rect(0, i * 28, 130, 26), targets[i].name)) tgtIdx = i;
+                GUI.color = targets[i] == sel ? Color.yellow : Color.white;
+                if (GUI.Button(new Rect(0, i * 34, w - 20, 32), targets[i].name)) sel = targets[i];
             }
-            GUI.color = Color.white; GUI.EndScrollView();
-            // kategori
-            float cx = 164;
+            GUI.color = Color.white; GUI.EndScrollView(); y += lh + 6;
+
+            GUI.Label(new Rect(x, y, w, 20), "2) Pilih kategori:"); y += 22;
+            scrollC = GUI.BeginScrollView(new Rect(x, y, w, 46), scrollC, new Rect(0, 0, Mathf.Max(w, cats.Count * 100), 34));
             for (int c = 0; c < cats.Count; c++)
             {
                 GUI.color = c == catIdx ? Color.yellow : Color.white;
-                if (GUI.Button(new Rect(cx, 56, 80, 24), cats[c])) catIdx = c; cx += 84;
+                if (GUI.Button(new Rect(c * 100, 0, 96, 32), cats[c])) catIdx = c;
             }
-            GUI.color = Color.white;
-            if (GUI.Button(new Rect(W - 90, 56, 80, 24), "Reset GLB")) { foreach (GameObject g in spawned) if (g) Destroy(g); spawned.Clear(); }
-            // grid thumbnail
+            GUI.color = Color.white; GUI.EndScrollView(); y += 50;
+
+            GUI.Label(new Rect(x, y, w, 20), "3) Tap item untuk memakai:"); y += 22;
+            float bh = 40;
+            float gh = p.yMax - y - bh - 10;
             List<ModItem> vis = new List<ModItem>();
             foreach (ModItem it in items) if (catIdx < cats.Count && it.category == cats[catIdx]) vis.Add(it);
-            float tw = 84, th = 96, area = W - 176; int cols = Mathf.Max(1, (int)(area / (tw + 6)));
+            int cols = 3; float tw = (w - 20 - 12) / cols, th = tw + 22;
             int rows = (vis.Count + cols - 1) / cols;
-            scrollI = GUI.BeginScrollView(new Rect(164, 86, area, H - 96), scrollI, new Rect(0, 0, cols * (tw + 6), rows * (th + 6)));
+            scrollI = GUI.BeginScrollView(new Rect(x, y, w, gh), scrollI, new Rect(0, 0, w - 20, rows * (th + 6)));
             for (int i = 0; i < vis.Count; i++)
             {
                 Rect r = new Rect((i % cols) * (tw + 6), (i / cols) * (th + 6), tw, th);
-                GUIContent gc = vis[i].thumb != null ? new GUIContent(vis[i].thumb) : new GUIContent(vis[i].name);
-                if (GUI.Button(new Rect(r.x, r.y, tw, th - 16), gc)) Apply(vis[i]);
-                GUI.Label(new Rect(r.x, r.y + th - 16, tw, 16), vis[i].name);
+                Rect br = new Rect(r.x, r.y, tw, tw);
+                if (GUI.Button(br, GUIContent.none)) Apply(vis[i]);
+                if (vis[i].thumb != null) GUI.DrawTexture(new Rect(br.x + 3, br.y + 3, tw - 6, tw - 6), vis[i].thumb, ScaleMode.ScaleToFit);
+                else GUI.Label(new Rect(br.x + 3, br.y + 3, tw - 6, tw - 6), vis[i].isModel ? "GLB" : "IMG");
+                GUI.Label(new Rect(r.x, r.y + tw, tw, 22), vis[i].name);
             }
             GUI.EndScrollView();
+
+            float by = p.yMax - bh - 4, bw = (w - 12) / 3;
+            if (GUI.Button(new Rect(x, by, bw, bh), "Muat ulang")) { RefreshTargets(); StartCoroutine(Scan()); }
+            if (GUI.Button(new Rect(x + bw + 6, by, bw, bh), "Reset GLB")) { foreach (GameObject g in spawned) if (g) Destroy(g); spawned.Clear(); foreach (SkinnedMeshRenderer h in hidden) if (h) h.enabled = true; hidden.Clear(); status = "GLB dihapus"; }
+            if (GUI.Button(new Rect(x + 2 * (bw + 6), by, bw, bh), "Tutup")) open = false;
         }
 
         void Apply(ModItem it)
         {
             try
             {
+                SkinnedMeshRenderer t = sel;
+                if (t == null && targets.Length > 0) t = targets[0];
+                if (t == null) { status = "Belum ada karakter. Buka layar dandan dulu"; return; }
                 if (!it.isModel)
                 {
-                    if (targets.Length == 0 || targets[tgtIdx] == null) { status = "Pilih bagian karakter dulu"; return; }
-                    Texture2D t;
-                    if (!texCache.TryGetValue(it.path, out t)) { t = new Texture2D(4, 4); t.LoadImage(File.ReadAllBytes(it.path)); texCache[it.path] = t; }
-                    foreach (Material m in targets[tgtIdx].materials) m.mainTexture = t;   // .materials = salinan per-renderer
-                    status = "Tekstur " + it.name + " -> " + targets[tgtIdx].name;
+                    Texture2D tex;
+                    if (!texCache.TryGetValue(it.path, out tex)) { tex = new Texture2D(4, 4); tex.LoadImage(File.ReadAllBytes(it.path)); texCache[it.path] = tex; }
+                    foreach (Material m in t.materials) m.mainTexture = tex;
+                    status = "Tekstur " + it.name + " -> " + t.name;
                 }
                 else
                 {
-                    if (targets.Length == 0 || targets[tgtIdx] == null) { status = "Pilih karakter dulu"; return; }
-                    GameObject g = GlbLoader.Load(it.path, targets[tgtIdx], it.name);
-                    spawned.Add(g); status = "Model " + it.name + " terpasang";
+                    string info;
+                    GameObject g = GlbLoader.Load(it.path, t, it.name, out info);
+                    spawned.Add(g); t.enabled = false; if (!hidden.Contains(t)) hidden.Add(t);
+                    status = it.name + " -> " + t.name + ": " + info;
                 }
             }
             catch (Exception e) { status = "Gagal: " + e.Message; }
@@ -181,16 +242,14 @@ namespace StyleMod
         static List<object> L(object o) { return (List<object>)o; }
         static int I(object o) { return (int)(double)o; }
 
-        public static GameObject Load(string path, SkinnedMeshRenderer target, string name)
+        public static GameObject Load(string path, SkinnedMeshRenderer target, string name, out string info)
         {
             byte[] b = File.ReadAllBytes(path);
-            if (BitConverter.ToUInt32(b, 0) != 0x46546C67) throw new Exception("bukan file GLB");
+            if (b.Length < 20 || BitConverter.ToUInt32(b, 0) != 0x46546C67) throw new Exception("bukan file GLB");
             int jl = (int)BitConverter.ToUInt32(b, 12);
             Dictionary<string, object> j = D(Json.Parse(Encoding.UTF8.GetString(b, 20, jl)));
             int binOff = 20 + jl + 8;
             List<object> nodes = j.ContainsKey("nodes") ? L(j["nodes"]) : new List<object>();
-            D(L(j["meshes"])[0]); // pastikan ada mesh
-            // cari node yang memuat mesh pertama
             int meshNode = -1; for (int n = 0; n < nodes.Count; n++) if (D(nodes[n]).ContainsKey("mesh")) { meshNode = n; break; }
             int meshIdx = meshNode >= 0 ? I(D(nodes[meshNode])["mesh"]) : 0;
             Dictionary<string, object> prim = D(L(D(L(j["meshes"])[meshIdx])["primitives"])[0]);
@@ -200,48 +259,81 @@ namespace StyleMod
             Vector3[] nor = at.ContainsKey("NORMAL") ? V3(j, b, binOff, I(at["NORMAL"])) : null;
             Vector2[] uv = at.ContainsKey("TEXCOORD_0") ? V2(j, b, binOff, I(at["TEXCOORD_0"])) : null;
             int[] idx = Idx(j, b, binOff, I(prim["indices"]));
+            if (pos.Length > 65000) throw new Exception("vertex terlalu banyak: " + pos.Length);
             for (int i = 0; i < pos.Length; i++) pos[i].x = -pos[i].x;               // glTF (kanan) -> Unity (kiri)
             if (nor != null) for (int i = 0; i < nor.Length; i++) nor[i].x = -nor[i].x;
             if (uv != null) for (int i = 0; i < uv.Length; i++) uv[i].y = 1f - uv[i].y;
             for (int i = 0; i < idx.Length; i += 3) { int t = idx[i]; idx[i] = idx[i + 2]; idx[i + 2] = t; }
 
+            // --- sesuaikan ukuran dan posisi GLB ke bagian karakter yang dipilih ---
+            Mesh tm = target.sharedMesh;
+            Vector3 gmin = pos[0], gmax = pos[0];
+            for (int i = 1; i < pos.Length; i++)
+            {
+                gmin = new Vector3(Mathf.Min(gmin.x, pos[i].x), Mathf.Min(gmin.y, pos[i].y), Mathf.Min(gmin.z, pos[i].z));
+                gmax = new Vector3(Mathf.Max(gmax.x, pos[i].x), Mathf.Max(gmax.y, pos[i].y), Mathf.Max(gmax.z, pos[i].z));
+            }
+            Vector3 gsize = gmax - gmin, gcen = (gmax + gmin) * 0.5f;
+            float k = 1f; Vector3 tcen = gcen;
+            if (tm != null)
+            {
+                Bounds tb = tm.bounds;
+                float te = Mathf.Max(tb.size.x, Mathf.Max(tb.size.y, tb.size.z));
+                float ge = Mathf.Max(0.0001f, Mathf.Max(gsize.x, Mathf.Max(gsize.y, gsize.z)));
+                if (te > 0f) k = te / ge;
+                tcen = tb.center;
+            }
+            for (int i = 0; i < pos.Length; i++) pos[i] = (pos[i] - gcen) * k + tcen;
+
             Mesh m = new Mesh(); m.name = name; m.vertices = pos; if (nor != null) m.normals = nor; if (uv != null) m.uv = uv; m.triangles = idx;
             if (nor == null) m.RecalculateNormals();
 
             GameObject g = new GameObject("mod_" + name);
+            g.layer = target.gameObject.layer;                                        // kamera game hanya menggambar layer tertentu
             g.transform.parent = target.transform.parent; g.transform.localPosition = Vector3.zero; g.transform.localRotation = Quaternion.identity; g.transform.localScale = Vector3.one;
             SkinnedMeshRenderer smr = g.AddComponent<SkinnedMeshRenderer>();
+
+            Transform[] tbones = target.bones != null ? target.bones : new Transform[0];
+            Matrix4x4[] tbind = (tm != null && tm.bindposes != null) ? tm.bindposes : new Matrix4x4[0];
+            Dictionary<string, int> tIdx = new Dictionary<string, int>();
+            for (int i = 0; i < tbones.Length; i++) if (tbones[i] != null) tIdx[tbones[i].name] = i;
+            Transform fb = tbones.Length > 0 && tbones[0] != null ? tbones[0] : (target.rootBone != null ? target.rootBone : target.transform);
+            Matrix4x4 fbind = tbind.Length > 0 ? tbind[0] : Matrix4x4.identity;
+
             bool skinned = at.ContainsKey("JOINTS_0") && at.ContainsKey("WEIGHTS_0") && j.ContainsKey("skins");
+            int found = 0, total = 0;
             if (skinned)
             {
-                Dictionary<string, object> skin = D(L(j["skins"])[0]);
-                List<object> joints = L(skin["joints"]);
-                Dictionary<string, Transform> byName = new Dictionary<string, Transform>();
-                if (target.bones != null) foreach (Transform t in target.bones) if (t != null) byName[t.name] = t;
-                Transform[] bones = new Transform[joints.Count]; Matrix4x4[] bind = new Matrix4x4[joints.Count];
-                float[] ibm = skin.ContainsKey("inverseBindMatrices") ? F(j, b, binOff, I(skin["inverseBindMatrices"]), 16) : null;
-                int found = 0;
-                for (int k = 0; k < joints.Count; k++)
+                List<object> joints = L(D(L(j["skins"])[0])["joints"]);
+                total = joints.Count;
+                Transform[] bones = new Transform[total]; Matrix4x4[] bind = new Matrix4x4[total];
+                for (int q = 0; q < total; q++)
                 {
-                    string jn = (string)D(nodes[I(joints[k])])["name"]; Transform t;
-                    if (byName.TryGetValue(jn, out t)) { bones[k] = t; found++; } else bones[k] = target.rootBone != null ? target.rootBone : target.transform;
-                    Matrix4x4 mx = Matrix4x4.identity;
-                    if (ibm != null) for (int c = 0; c < 16; c++) mx[c % 4, c / 4] = ibm[k * 16 + c];
-                    Matrix4x4 S = Matrix4x4.Scale(new Vector3(-1, 1, 1)); bind[k] = S * mx * S;     // mirror sumbu X
+                    Dictionary<string, object> jn = D(nodes[I(joints[q])]); int ti;
+                    string nm = jn.ContainsKey("name") ? (string)jn["name"] : "";
+                    if (tIdx.TryGetValue(nm, out ti) && ti < tbind.Length) { bones[q] = tbones[ti]; bind[q] = tbind[ti]; found++; }
+                    else { bones[q] = fb; bind[q] = fbind; }
                 }
                 Vector4[] jw = F4(j, b, binOff, I(at["JOINTS_0"])); Vector4[] wt = F4(j, b, binOff, I(at["WEIGHTS_0"]));
                 BoneWeight[] bw = new BoneWeight[pos.Length];
                 for (int i = 0; i < bw.Length; i++) { bw[i].boneIndex0 = (int)jw[i].x; bw[i].boneIndex1 = (int)jw[i].y; bw[i].boneIndex2 = (int)jw[i].z; bw[i].boneIndex3 = (int)jw[i].w;
                     bw[i].weight0 = wt[i].x; bw[i].weight1 = wt[i].y; bw[i].weight2 = wt[i].z; bw[i].weight3 = wt[i].w; }
-                m.boneWeights = bw; m.bindposes = bind; smr.bones = bones; smr.rootBone = target.rootBone;
-                if (found == 0) Debug.LogWarning("StyleMod: nama tulang GLB tidak cocok dengan rangka karakter");
+                m.boneWeights = bw; m.bindposes = bind; smr.bones = bones;
             }
-            else { smr.bones = new Transform[0]; smr.rootBone = target.rootBone; }
+            else
+            {   // GLB tanpa skin: tempel kaku ke tulang pertama karakter
+                BoneWeight[] bw = new BoneWeight[pos.Length];
+                for (int i = 0; i < bw.Length; i++) { bw[i].boneIndex0 = 0; bw[i].weight0 = 1f; }
+                m.boneWeights = bw; m.bindposes = new Matrix4x4[] { fbind }; smr.bones = new Transform[] { fb };
+            }
+            smr.rootBone = target.rootBone != null ? target.rootBone : fb;
             m.RecalculateBounds(); smr.sharedMesh = m; smr.updateWhenOffscreen = true;
 
-            Material mat = new Material(target.sharedMaterial != null ? target.sharedMaterial.shader : Shader.Find("Diffuse"));
+            Material mat = target.sharedMaterial != null ? new Material(target.sharedMaterial) : new Material(Shader.Find("Diffuse"));
             Texture2D tex = BaseColor(j, b, binOff, prim);
-            if (tex != null) mat.mainTexture = tex; smr.sharedMaterial = mat;
+            if (tex != null) mat.mainTexture = tex;
+            smr.sharedMaterial = mat;
+            info = "v=" + pos.Length + (skinned ? " tulang " + found + "/" + total : " statis") + " skala " + k.ToString("F3") + " layer " + g.layer + (tex != null ? " tekstur ada" : " tanpa tekstur");
             return g;
         }
 
